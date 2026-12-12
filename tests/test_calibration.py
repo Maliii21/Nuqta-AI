@@ -502,3 +502,179 @@ def test_normalization_saved_in_state_dict():
         model(logits, features),
         restored_model(logits, features),
     )
+from src.calibration import (
+    save_calibration_model,
+    load_calibration_model,
+)
+
+
+def test_global_model_save_load(tmp_path):
+
+    model = TemperatureScaling()
+
+    with torch.no_grad():
+        model.raw_temperature.fill_(2.0)
+
+    logits = torch.randn(8, 28)
+
+    path = tmp_path / "global_model.pt"
+
+    save_calibration_model(model, path)
+
+    restored = load_calibration_model(path)
+
+    assert isinstance(
+        restored, TemperatureScaling
+    )
+
+    assert torch.allclose(
+        model.temperature,
+        restored.temperature,
+    )
+
+    assert torch.allclose(
+        model.predict_proba(logits),
+        restored.predict_proba(logits),
+    )
+
+    assert not restored.training
+
+
+def test_adaptive_logits_save_load(tmp_path):
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=0,
+        hidden_dim=16,
+    )
+
+    with torch.no_grad():
+        model.network[-1].weight.fill_(0.2)
+
+    logits = torch.randn(8, 28)
+
+    path = tmp_path / "adaptive_logits.pt"
+
+    save_calibration_model(model, path)
+
+    restored = load_calibration_model(path)
+
+    assert restored.feature_dim == 0
+    assert restored.hidden_dim == 16
+
+    assert torch.allclose(
+        model.predict_proba(logits),
+        restored.predict_proba(logits),
+    )
+
+
+def test_adaptive_quality_save_load(tmp_path):
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    logits = torch.randn(8, 28)
+    features = torch.randn(8, 3) * 10
+
+    model.fit_feature_normalizer(features)
+
+    with torch.no_grad():
+        model.network[-1].weight.fill_(0.2)
+
+    path = tmp_path / "adaptive_quality.pt"
+
+    save_calibration_model(model, path)
+
+    restored = load_calibration_model(path)
+
+    assert restored.feature_dim == 3
+
+    assert torch.allclose(
+        model.predict_proba(logits, features),
+        restored.predict_proba(logits, features),
+    )
+
+
+def test_nuqta_ai_save_load(tmp_path):
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+    labels = torch.randint(0, 28, (16,))
+
+    fit_adaptive_temperature(
+        model,
+        logits,
+        labels,
+        features,
+        epochs=3,
+    )
+
+    path = tmp_path / "nuqta_ai.pt"
+
+    save_calibration_model(model, path)
+
+    restored = load_calibration_model(path)
+
+    assert restored.feature_dim == 4
+
+    assert torch.equal(
+        model.feature_mean,
+        restored.feature_mean,
+    )
+
+    assert torch.equal(
+        model.feature_std,
+        restored.feature_std,
+    )
+
+    assert torch.allclose(
+        model.predict_temperature(
+            logits, features
+        ),
+        restored.predict_temperature(
+            logits, features
+        ),
+    )
+
+    assert torch.allclose(
+        model.predict_proba(logits, features),
+        restored.predict_proba(logits, features),
+    )
+
+    assert not restored.training
+
+
+def test_checkpoint_creates_directory(tmp_path):
+
+    model = TemperatureScaling()
+
+    path = (
+        tmp_path
+        / "checkpoints"
+        / "seed_42"
+        / "temperature_scaling.pt"
+    )
+
+    save_calibration_model(model, path)
+
+    assert path.exists()
+    assert path.is_file()
+
+
+def test_invalid_checkpoint_version(tmp_path):
+
+    import pytest
+
+    path = tmp_path / "invalid.pt"
+
+    torch.save(
+        {"format_version": 999},
+        path,
+    )
+
+    with pytest.raises(ValueError):
+        load_calibration_model(path)

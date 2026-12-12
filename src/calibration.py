@@ -5,7 +5,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
+from pathlib import Path
 
 def uncalibrated_softmax(logits: torch.Tensor) -> torch.Tensor:
     """Convert raw classifier logits into probabilities."""
@@ -129,6 +129,7 @@ class AdaptiveTemperatureScaling(nn.Module):
 
         self.num_classes = num_classes
         self.feature_dim = feature_dim
+        self.hidden_dim = hidden_dim
         self.min_temperature = min_temperature
         self.register_buffer(
             "feature_mean",
@@ -449,3 +450,101 @@ def fit_adaptive_temperature(
         "temperature_max": temperatures.max().item(),
         "history": history,
     }
+
+def save_calibration_model(
+    model: nn.Module,
+    path: str | Path,
+) -> None:
+    """Save calibration architecture and learned parameters."""
+
+    path = Path(path)
+
+    if isinstance(model, TemperatureScaling):
+
+        model_type = "temperature_scaling"
+
+        config = {
+            "min_temperature": model.min_temperature,
+        }
+
+    elif isinstance(model, AdaptiveTemperatureScaling):
+
+        model_type = "adaptive_temperature_scaling"
+
+        config = {
+            "num_classes": model.num_classes,
+            "feature_dim": model.feature_dim,
+            "hidden_dim": model.hidden_dim,
+            "min_temperature": model.min_temperature,
+        }
+
+    else:
+        raise TypeError(
+            "Unsupported calibration model"
+        )
+
+    checkpoint = {
+        "format_version": 1,
+        "model_type": model_type,
+        "config": config,
+        "state_dict": model.state_dict(),
+    }
+
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    torch.save(checkpoint, path)
+
+def load_calibration_model(
+    path: str | Path,
+    device: str | torch.device = "cpu",
+) -> nn.Module:
+    """Restore a saved calibration model."""
+
+    checkpoint = torch.load(
+        path,
+        map_location=device,
+        weights_only=True,
+    )
+
+    if checkpoint.get("format_version") != 1:
+        raise ValueError(
+            "Unsupported checkpoint format"
+        )
+
+    model_type = checkpoint["model_type"]
+    config = checkpoint["config"]
+
+    if model_type == "temperature_scaling":
+
+        model = TemperatureScaling(**config)
+
+    elif model_type == "adaptive_temperature_scaling":
+
+        model = AdaptiveTemperatureScaling(**config)
+
+    else:
+        raise ValueError(
+            f"Unknown model type: {model_type}"
+        )
+
+    state_dict = checkpoint["state_dict"]
+
+    parameter_dtype = next(
+        tensor.dtype
+        for tensor in state_dict.values()
+        if tensor.is_floating_point()
+    )
+
+    model = model.to(
+        device=device,
+        dtype=parameter_dtype,
+    )
+
+    model.load_state_dict(state_dict)
+
+    model.eval()
+
+    return model
