@@ -7,7 +7,7 @@
 ![Python](https://img.shields.io/badge/Python-3.11-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-Deep%20Learning-orange)
 ![OpenCV](https://img.shields.io/badge/OpenCV-Image%20Processing-green)
-![Tests](https://img.shields.io/badge/Unit%20Tests-30%20Passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-65%20Passed-brightgreen)
 ![Status](https://img.shields.io/badge/Status-Research%20In%20Progress-yellow)
 
 ## Overview
@@ -213,6 +213,8 @@ Nuqta-AI/
 │   ├── corruptions.py
 │   ├── features.py
 │   ├── calibration.py
+│   ├── alignment.py
+│   ├── pipeline.py
 │   ├── metrics.py
 │   └── evaluate.py
 ├── tests/
@@ -221,6 +223,9 @@ Nuqta-AI/
 │   ├── test_corruptions.py
 │   ├── test_features.py
 │   ├── test_calibration.py
+│   ├── test_alignment.py
+│   ├── test_pipeline.py
+│   ├── test_integration.py
 │   └── test_metrics.py
 ├── notebooks/
 ├── experiments/
@@ -235,4 +240,254 @@ Nuqta-AI/
 └── README.md
 ```
 
-This structure
+This structure represents the planned complete project architecture. Some dataset, classifier, feature extraction, and evaluation components are still under development.
+
+## Installation
+
+### Prerequisites
+
+- Python 3.11
+- Git
+- Conda or a Python virtual environment
+- PyTorch
+- OpenCV
+
+### Clone the Repository
+
+```bash
+git clone https://github.com/Maliii21/Nuqta-AI.git
+cd Nuqta-AI
+git switch develop
+```
+
+Repository access is restricted to authorized collaborators during development.
+
+### Create the Environment
+
+```bash
+conda create --prefix ./.venv python=3.11 -y
+conda activate ./.venv
+```
+
+### Install Dependencies
+
+For CPU-based development:
+
+```bash
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements.txt
+```
+
+For GPU-based classifier training, install the appropriate PyTorch version for the target environment.
+
+The file `requirements-lock-cpu.txt` records the reference CPU development environment.
+
+### Verify Installation
+
+```bash
+python -m pip check
+python -c "import torch; print(torch.__version__); print(torch.cuda.is_available())"
+```
+
+## Configuration
+
+Project settings are centralized in:
+
+```text
+configs/default.yaml
+```
+
+The configuration defines:
+
+- Dataset properties and split ratios.
+- Random seeds.
+- Classifier training settings.
+- Calibration hyperparameters.
+- Feature definitions.
+- Corruption conditions.
+- Evaluation metrics.
+- Output directories.
+
+### Calibration Hyperparameters
+
+| Parameter | Value |
+|---|---:|
+| Hidden dimension | 32 |
+| Adaptive calibration epochs | 50 |
+| Batch size | 128 |
+| Learning rate | 0.001 |
+| Minimum temperature | 0.0001 |
+| Adaptive optimizer | Adam |
+| Global temperature optimizer | LBFGS |
+| Loss function | Negative Log-Likelihood |
+| Random seeds | 42, 123, 2026 |
+
+## Shared Technical Interfaces
+
+The shared technical contract is documented in:
+
+```text
+docs/interfaces.md
+```
+
+### Tensor Specifications
+
+| Component | Shape |
+|---|---|
+| Input images | [N, 1, 32, 32] |
+| Labels | [N] |
+| Classifier logits | [N, 28] |
+| General quality features | [N, 3] |
+| Dot stability features | [N, 1] |
+| Combined features | [N, 4] |
+| Adaptive temperatures | [N, 1] |
+| Class probabilities | [N, 28] |
+
+The feature order is:
+
+```text
+blur, noise, contrast, dot_stability
+```
+
+### Data Exchange Format
+
+Classifier logits and extracted features are exchanged using compressed NPZ archives.
+
+Expected paths for seed 42:
+
+```text
+data/
+├── splits/
+│   └── seed_42.csv
+├── logits/
+│   └── seed_42/
+│       ├── calibration.npz
+│       └── test.npz
+└── features/
+    └── seed_42/
+        ├── calibration.npz
+        └── test.npz
+```
+
+The same directory convention applies to seeds 123 and 2026.
+
+Samples are matched using their original sample identifiers, corruption conditions, and severity levels within each experiment seed and split.
+
+## Calibration Module
+
+The calibration module is implemented in:
+
+```text
+src/calibration.py
+```
+
+It supports:
+
+- Uncalibrated Softmax.
+- Global Temperature Scaling.
+- Adaptive Logits Calibration.
+- Adaptive Quality Calibration.
+- Full Nuqta-AI Calibration.
+- Calibration-only feature normalization.
+- Model fitting using Negative Log-Likelihood.
+- Checkpoint saving and loading.
+
+### Basic Usage
+
+The following example demonstrates the calibration API using synthetic inputs:
+
+```python
+import torch
+
+from src.calibration import (
+    AdaptiveTemperatureScaling,
+    fit_adaptive_temperature,
+)
+
+torch.manual_seed(42)
+
+logits = torch.randn(32, 28)
+labels = torch.randint(0, 28, (32,))
+features = torch.rand(32, 4)
+
+model = AdaptiveTemperatureScaling(
+    num_classes=28,
+    feature_dim=4,
+    hidden_dim=32,
+)
+
+training_logs = fit_adaptive_temperature(
+    model=model,
+    logits=logits,
+    labels=labels,
+    features=features,
+    epochs=3,
+    seed=42,
+)
+
+probabilities = model.predict_proba(
+    logits,
+    features,
+)
+
+print(probabilities.shape)
+```
+
+This example demonstrates software functionality only and does not represent an independent evaluation experiment.
+
+## Sample Alignment and Data Validation
+
+Implemented in:
+
+```text
+src/alignment.py
+```
+
+The alignment module provides:
+
+- Automatic sample matching.
+- Feature reordering.
+- Duplicate identifier detection.
+- Missing sample detection.
+- Tensor shape and dtype validation.
+- Numerical validity checks.
+- Optional label consistency checks.
+- Unseen corruption exclusion from calibration archives.
+
+## Automated Calibration Pipeline
+
+Implemented in:
+
+```text
+src/pipeline.py
+```
+
+The pipeline integrates classifier logits, general image-quality features, and Arabic structural features.
+
+It performs:
+
+1. Loading calibration and test NPZ archives.
+2. Sample identifier alignment and validation.
+3. Calibration/test sample ID separation checks.
+4. Training all four trainable calibration methods.
+5. Saving trained calibration checkpoints.
+6. Generating test probabilities for all five comparison methods.
+
+### Pipeline Usage
+
+Once the required real-data archives are available:
+
+```python
+from src.pipeline import run_calibration_pipeline
+
+result = run_calibration_pipeline(
+    config_path="configs/default.yaml",
+    seed=42,
+    device="auto",
+)
+
+predictions = result["predictions"]
+labels = result["labels"]
+corruptions = result["corruption"]
+severities = result["severity"]
+``
