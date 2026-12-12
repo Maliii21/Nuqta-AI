@@ -152,3 +152,155 @@ def test_training_does_not_modify_logits():
     )
 
     assert logits.grad is None
+
+from src.calibration import AdaptiveTemperatureScaling
+
+
+def test_adaptive_logits_shape():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=0
+    )
+
+    logits = torch.randn(16, 28)
+
+    temperatures = model.predict_temperature(logits)
+
+    assert temperatures.shape == (16, 1)
+    assert model(logits).shape == (16, 28)
+
+
+def test_adaptive_quality_shape():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 3)
+
+    temperatures = model.predict_temperature(
+        logits, features
+    )
+
+    assert temperatures.shape == (16, 1)
+
+
+def test_nuqta_ai_shape():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+
+    probabilities = model.predict_proba(
+        logits, features
+    )
+
+    assert probabilities.shape == (16, 28)
+
+
+def test_adaptive_temperature_positive():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+
+    temperatures = model.predict_temperature(
+        logits, features
+    )
+
+    assert torch.all(temperatures > 0)
+
+
+def test_adaptive_initial_temperature():
+    model = AdaptiveTemperatureScaling()
+
+    logits = torch.randn(16, 28)
+
+    temperatures = model.predict_temperature(logits)
+
+    assert torch.allclose(
+        temperatures,
+        torch.ones_like(temperatures),
+        atol=1e-6,
+    )
+
+
+def test_adaptive_preserves_predictions():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    # Use nonzero weights to test nontrivial scaling.
+    with torch.no_grad():
+        model.network[-1].weight.fill_(0.2)
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+
+    calibrated_logits = model(logits, features)
+
+    assert torch.equal(
+        logits.argmax(dim=1),
+        calibrated_logits.argmax(dim=1),
+    )
+
+
+def test_adaptive_probabilities():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+
+    probabilities = model.predict_proba(
+        logits, features
+    )
+
+    assert torch.all(probabilities >= 0)
+
+    assert torch.allclose(
+        probabilities.sum(dim=1),
+        torch.ones(16),
+        atol=1e-6,
+    )
+
+
+def test_adaptive_gradient_flow():
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+    features = torch.randn(16, 4)
+    labels = torch.arange(16)
+
+    loss = torch.nn.functional.cross_entropy(
+        model(logits, features),
+        labels,
+    )
+
+    loss.backward()
+
+    for parameter in model.parameters():
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()
+
+
+def test_adaptive_rejects_invalid_features():
+    import pytest
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    logits = torch.randn(16, 28)
+
+    with pytest.raises(ValueError):
+        model(logits)
+
+    with pytest.raises(ValueError):
+        model(logits, torch.randn(16, 3))

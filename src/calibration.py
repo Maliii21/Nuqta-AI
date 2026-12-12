@@ -103,3 +103,125 @@ def fit_temperature(
         "nll_before": nll_before,
         "nll_after": nll_after,
     }
+
+class AdaptiveTemperatureScaling(nn.Module):
+    """Sample-dependent temperature scaling."""
+
+    def __init__(
+        self,
+        num_classes: int = 28,
+        feature_dim: int = 0,
+        hidden_dim: int = 32,
+        min_temperature: float = 1e-4,
+    ):
+        super().__init__()
+
+        if num_classes < 2:
+            raise ValueError("num_classes must be at least 2")
+
+        if feature_dim < 0 or hidden_dim < 1:
+            raise ValueError("Invalid network dimensions")
+
+        if not 0 < min_temperature < 1:
+            raise ValueError(
+                "min_temperature must be between 0 and 1"
+            )
+
+        self.num_classes = num_classes
+        self.feature_dim = feature_dim
+        self.min_temperature = min_temperature
+
+        input_dim = num_classes + feature_dim
+
+        self.network = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, 1),
+        )
+
+        # Start with temperature approximately equal to 1.
+        initial_value = math.log(
+            math.expm1(1.0 - min_temperature)
+        )
+
+        nn.init.zeros_(self.network[-1].weight)
+        nn.init.constant_(
+            self.network[-1].bias, initial_value
+        )
+
+    def predict_temperature(
+        self,
+        logits: torch.Tensor,
+        features: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+
+        if (
+            logits.ndim != 2
+            or logits.shape[1] != self.num_classes
+        ):
+            raise ValueError("Invalid logits shape")
+
+        if self.feature_dim == 0:
+            if features is not None:
+                raise ValueError(
+                    "This model expects logits only"
+                )
+
+            inputs = logits
+
+        else:
+            if features is None:
+                raise ValueError(
+                    "Additional features are required"
+                )
+
+            expected_shape = (
+                logits.shape[0],
+                self.feature_dim,
+            )
+
+            if features.shape != expected_shape:
+                raise ValueError(
+                    f"Expected features shape {expected_shape}"
+                )
+
+            features = features.to(
+                device=logits.device,
+                dtype=logits.dtype,
+            )
+
+            inputs = torch.cat(
+                [logits, features], dim=1
+            )
+
+        raw_temperature = self.network(inputs)
+
+        temperature = (
+            F.softplus(raw_temperature)
+            + self.min_temperature
+        )
+
+        return temperature
+
+    def forward(
+        self,
+        logits: torch.Tensor,
+        features: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+
+        temperature = self.predict_temperature(
+            logits, features
+        )
+
+        return logits / temperature
+
+    def predict_proba(
+        self,
+        logits: torch.Tensor,
+        features: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+
+        return F.softmax(
+            self.forward(logits, features),
+            dim=-1,
+        )
