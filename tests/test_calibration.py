@@ -304,3 +304,201 @@ def test_adaptive_rejects_invalid_features():
 
     with pytest.raises(ValueError):
         model(logits, torch.randn(16, 3))
+
+from src.calibration import fit_adaptive_temperature
+
+
+def test_feature_normalization():
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    features = torch.tensor([
+        [100.0, 10.0, 0.2],
+        [200.0, 20.0, 0.4],
+        [300.0, 30.0, 0.6],
+    ])
+
+    model.fit_feature_normalizer(features)
+
+    normalized = (
+        features - model.feature_mean
+    ) / model.feature_std
+
+    assert torch.allclose(
+        normalized.mean(dim=0),
+        torch.zeros(3),
+        atol=1e-6,
+    )
+
+    assert torch.allclose(
+        normalized.std(dim=0, unbiased=False),
+        torch.ones(3),
+        atol=1e-6,
+    )
+
+
+def test_constant_feature_normalization():
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    features = torch.ones(10, 3)
+
+    model.fit_feature_normalizer(features)
+
+    normalized = (
+        features - model.feature_mean
+    ) / model.feature_std
+
+    assert torch.isfinite(normalized).all()
+
+    assert torch.allclose(
+        normalized,
+        torch.zeros_like(normalized),
+    )
+
+
+def test_adaptive_training_reduces_nll():
+
+    torch.manual_seed(42)
+
+    logits = torch.tensor([
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+    ]).repeat(16, 1)
+
+    labels = torch.tensor(
+        [0, 0, 1, 2]
+    ).repeat(16)
+
+    model = AdaptiveTemperatureScaling(
+        num_classes=3
+    )
+
+    results = fit_adaptive_temperature(
+        model,
+        logits,
+        labels,
+        epochs=30,
+        learning_rate=0.01,
+    )
+
+    assert (
+        results["nll_after"]
+        < results["nll_before"]
+    )
+
+    assert len(results["history"]) == 30
+
+
+def test_adaptive_training_preserves_predictions():
+
+    torch.manual_seed(42)
+
+    logits = torch.randn(32, 28)
+    features = torch.randn(32, 4)
+    labels = torch.randint(0, 28, (32,))
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    fit_adaptive_temperature(
+        model,
+        logits,
+        labels,
+        features,
+        epochs=5,
+    )
+
+    assert torch.equal(
+        logits.argmax(dim=1),
+        model(logits, features).argmax(dim=1),
+    )
+
+
+def test_adaptive_training_detaches_inputs():
+
+    torch.manual_seed(42)
+
+    logits = torch.randn(
+        16, 28, requires_grad=True
+    )
+
+    features = torch.randn(
+        16, 4, requires_grad=True
+    )
+
+    labels = torch.randint(0, 28, (16,))
+
+    original_logits = logits.detach().clone()
+    original_features = features.detach().clone()
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=4
+    )
+
+    fit_adaptive_temperature(
+        model,
+        logits,
+        labels,
+        features,
+        epochs=3,
+    )
+
+    assert logits.grad is None
+    assert features.grad is None
+
+    assert torch.equal(
+        logits.detach(),
+        original_logits,
+    )
+
+    assert torch.equal(
+        features.detach(),
+        original_features,
+    )
+
+
+def test_normalization_saved_in_state_dict():
+
+    model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    features = torch.tensor([
+        [10.0, 20.0, 30.0],
+        [20.0, 40.0, 60.0],
+    ])
+
+    model.fit_feature_normalizer(features)
+
+    restored_model = AdaptiveTemperatureScaling(
+        feature_dim=3
+    )
+
+    restored_model.load_state_dict(
+        model.state_dict()
+    )
+
+    assert torch.equal(
+        model.feature_mean,
+        restored_model.feature_mean,
+    )
+
+    assert torch.equal(
+        model.feature_std,
+        restored_model.feature_std,
+    )
+
+    logits = torch.randn(2, 28)
+
+    assert torch.allclose(
+        model(logits, features),
+        restored_model(logits, features),
+    )

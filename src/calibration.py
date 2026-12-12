@@ -130,6 +130,15 @@ class AdaptiveTemperatureScaling(nn.Module):
         self.num_classes = num_classes
         self.feature_dim = feature_dim
         self.min_temperature = min_temperature
+        self.register_buffer(
+            "feature_mean",
+            torch.zeros(feature_dim),
+        )
+
+        self.register_buffer(
+            "feature_std",
+            torch.ones(feature_dim),
+        )
 
         input_dim = num_classes + feature_dim
 
@@ -148,6 +157,49 @@ class AdaptiveTemperatureScaling(nn.Module):
         nn.init.constant_(
             self.network[-1].bias, initial_value
         )
+
+    @torch.no_grad()
+    def fit_feature_normalizer(
+        self,
+        features: torch.Tensor,
+    ) -> None:
+        """Fit normalization using calibration features only."""
+
+        if self.feature_dim == 0:
+            raise ValueError(
+                "Logits-only model has no extra features"
+            )
+
+        if (
+            features.ndim != 2
+            or features.shape[1] != self.feature_dim
+            or features.shape[0] == 0
+        ):
+            raise ValueError("Invalid features shape")
+
+        features = features.detach().to(
+            device=self.feature_mean.device,
+            dtype=self.feature_mean.dtype,
+        )
+
+        if not torch.isfinite(features).all():
+            raise ValueError("Features must be finite")
+
+        mean = features.mean(dim=0)
+
+        std = features.std(
+            dim=0,
+            unbiased=False,
+        )
+
+        std = torch.where(
+            std > 1e-6,
+            std,
+            torch.ones_like(std),
+        )
+
+        self.feature_mean.copy_(mean)
+        self.feature_std.copy_(std)
 
     def predict_temperature(
         self,
@@ -190,8 +242,13 @@ class AdaptiveTemperatureScaling(nn.Module):
                 dtype=logits.dtype,
             )
 
+            normalized_features = (
+                features - self.feature_mean
+            ) / self.feature_std
+
             inputs = torch.cat(
-                [logits, features], dim=1
+                [logits, normalized_features],
+                dim=1,
             )
 
         raw_temperature = self.network(inputs)
@@ -225,3 +282,170 @@ class AdaptiveTemperatureScaling(nn.Module):
             self.forward(logits, features),
             dim=-1,
         )
+
+def fit_adaptive_temperature(
+    model: AdaptiveTemperatureScaling,
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    features: torch.Tensor | None = None,
+    epochs: int = 50,
+    batch_size: int = 128,
+    learning_rate: float = 0.001,
+    seed: int = 42,
+) -> dict:
+    """Train adaptive calibration using calibration-set NLL."""
+
+    if epochs < 1 or batch_size < 1:
+        raise ValueError("Invalid training settings")
+
+    if learning_rate <= 0:
+        raise ValueError("Learning rate must be positive")
+
+    logits = logits.detach()
+
+    if (
+        logits.ndim != 2
+        or logits.shape[0] == 0
+        or logits.shape[1] != model.num_classes
+    ):
+        raise ValueError("Invalid logits shape")
+
+    if not torch.isfinite(logits).all():
+        raise ValueError("Logits must be finite")
+
+    labels = labels.detach().to(
+        device=logits.device,
+        dtype=torch.long,
+    )
+
+    if labels.shape != (logits.shape[0],):
+        raise ValueError("Invalid labels shape")
+
+    if torch.any(labels < 0) or torch.any(
+        labels >= model.num_classes
+    ):
+        raise ValueError("Invalid class labels")
+
+    model = model.to(
+        device=logits.device,
+        dtype=logits.dtype,
+    )
+
+    if model.feature_dim > 0:
+
+        if features is None:
+            raise ValueError("Features are required")
+
+        features = features.detach().to(
+            device=logits.device,
+            dtype=logits.dtype,
+        )
+
+        if features.shape != (
+            logits.shape[0],
+            model.feature_dim,
+        ):
+            raise ValueError("Invalid features shape")
+
+        model.fit_feature_normalizer(features)
+
+    elif features is not None:
+        raise ValueError("Expected logits only")
+
+    model.eval()
+
+    with torch.no_grad():
+        nll_before = F.cross_entropy(
+            model(logits, features),
+            labels,
+        ).item()
+
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=learning_rate,
+    )
+
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+
+    history = []
+
+    num_samples = logits.shape[0]
+
+    for epoch in range(epochs):
+
+        model.train()
+
+        indices = torch.randperm(
+            num_samples,
+            generator=generator,
+        ).to(logits.device)
+
+        total_loss = 0.0
+
+        for start in range(
+            0, num_samples, batch_size
+        ):
+
+            batch_indices = indices[
+                start:start + batch_size
+            ]
+
+            batch_logits = logits[batch_indices]
+            batch_labels = labels[batch_indices]
+
+            batch_features = (
+                features[batch_indices]
+                if features is not None
+                else None
+            )
+
+            optimizer.zero_grad()
+
+            scaled_logits = model(
+                batch_logits,
+                batch_features,
+            )
+
+            loss = F.cross_entropy(
+                scaled_logits,
+                batch_labels,
+            )
+
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    "Non-finite calibration loss"
+                )
+
+            loss.backward()
+            optimizer.step()
+
+            total_loss += (
+                loss.item() * len(batch_indices)
+            )
+
+        epoch_loss = total_loss / num_samples
+
+        history.append(epoch_loss)
+
+    model.eval()
+
+    with torch.no_grad():
+
+        nll_after = F.cross_entropy(
+            model(logits, features),
+            labels,
+        ).item()
+
+        temperatures = model.predict_temperature(
+            logits, features
+        )
+
+    return {
+        "nll_before": nll_before,
+        "nll_after": nll_after,
+        "temperature_mean": temperatures.mean().item(),
+        "temperature_min": temperatures.min().item(),
+        "temperature_max": temperatures.max().item(),
+        "history": history,
+    }
