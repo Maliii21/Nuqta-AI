@@ -1,0 +1,11 @@
+torch
+torchvision
+numpy
+pandas
+opencv-python-headless
+scikit-learn
+scipy
+matplotlib
+tqdm
+PyYAML
+pytest

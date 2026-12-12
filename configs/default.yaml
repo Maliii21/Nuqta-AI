@@ -1,0 +1,70 @@
+project:
+  name: Nuqta-AI
+  version: "0.1.0"
+
+seeds: [42, 123, 2026]
+
+dataset:
+  name: AHCD
+  image_size: 32
+  num_classes: 28
+  channels: 1
+  train_ratio: 0.8
+  val_ratio: 0.1
+  calibration_ratio: 0.1
+  use_official_test: true
+
+model:
+  name: CNN
+  epochs: 20
+  batch_size: 128
+  learning_rate: 0.001
+  device: auto
+
+calibration:
+  hidden_dim: 32
+  epochs: 50
+  batch_size: 128
+  learning_rate: 0.001
+  min_temperature: 0.0001
+  loss: nll
+
+features:
+  general:
+    - blur
+    - noise
+    - contrast
+  structural:
+    - dot_stability
+
+corruptions:
+  calibration:
+    - clean
+    - gaussian_blur
+    - gaussian_noise
+  test:
+    - clean
+    - gaussian_blur
+    - gaussian_noise
+    - low_contrast
+  severities: [1, 2, 3]
+
+evaluation:
+  ece_bins: 15
+  metrics:
+    - accuracy
+    - ece
+    - nll
+    - brier
+  methods:
+    - uncalibrated
+    - temperature_scaling
+    - adaptive_logits
+    - adaptive_quality
+    - nuqta_ai
+
+paths:
+  data: data/
+  checkpoints: checkpoints/
+  figures: results/figures/
+  tables: results/tables/
