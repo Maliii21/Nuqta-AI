@@ -80,3 +80,75 @@ def test_temperature_receives_gradient():
 
     assert model.raw_temperature.grad is not None
     assert torch.isfinite(model.raw_temperature.grad)
+
+def test_temperature_training_reduces_nll():
+    from src.calibration import fit_temperature
+
+    logits = torch.tensor([
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+    ])
+
+    labels = torch.tensor([0, 0, 1, 2])
+
+    model = TemperatureScaling()
+
+    results = fit_temperature(
+        model, logits, labels
+    )
+
+    assert results["nll_after"] < results["nll_before"]
+    assert results["temperature"] > 1.0
+
+
+def test_training_preserves_predictions():
+    from src.calibration import fit_temperature
+
+    logits = torch.tensor([
+        [8.0, 2.0, 1.0],
+        [1.0, 9.0, 2.0],
+        [1.0, 2.0, 8.0],
+        [9.0, 1.0, 2.0],
+    ])
+
+    labels = torch.tensor([0, 2, 2, 1])
+
+    original_predictions = logits.argmax(dim=1)
+
+    model = TemperatureScaling()
+
+    fit_temperature(model, logits, labels)
+
+    calibrated_predictions = model(logits).argmax(dim=1)
+
+    assert torch.equal(
+        original_predictions,
+        calibrated_predictions,
+    )
+
+
+def test_training_does_not_modify_logits():
+    from src.calibration import fit_temperature
+
+    logits = torch.tensor([
+        [5.0, 1.0, 0.0],
+        [1.0, 5.0, 0.0],
+        [0.0, 1.0, 5.0],
+    ], requires_grad=True)
+
+    labels = torch.tensor([0, 0, 2])
+
+    original_logits = logits.detach().clone()
+
+    model = TemperatureScaling()
+
+    fit_temperature(model, logits, labels)
+
+    assert torch.equal(
+        logits.detach(),
+        original_logits,
+    )
+
+    assert logits.grad is None

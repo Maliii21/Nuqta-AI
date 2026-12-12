@@ -46,3 +46,60 @@ class TemperatureScaling(nn.Module):
     def predict_proba(self, logits: torch.Tensor) -> torch.Tensor:
         """Return calibrated class probabilities."""
         return F.softmax(self.forward(logits), dim=-1)
+
+def fit_temperature(
+    model: TemperatureScaling,
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    learning_rate: float = 0.01,
+    max_iter: int = 100,
+) -> dict:
+    """Fit global temperature using calibration-set NLL."""
+
+    logits = logits.detach()
+    labels = labels.detach().long()
+
+    model = model.to(logits.device)
+    labels = labels.to(logits.device)
+
+    model.train()
+
+    with torch.no_grad():
+        nll_before = F.cross_entropy(
+            model(logits), labels
+        ).item()
+
+    optimizer = torch.optim.LBFGS(
+        model.parameters(),
+        lr=learning_rate,
+        max_iter=max_iter,
+        line_search_fn="strong_wolfe",
+    )
+
+    def closure():
+        optimizer.zero_grad()
+
+        scaled_logits = model(logits)
+
+        loss = F.cross_entropy(
+            scaled_logits, labels
+        )
+
+        loss.backward()
+
+        return loss
+
+    optimizer.step(closure)
+
+    model.eval()
+
+    with torch.no_grad():
+        nll_after = F.cross_entropy(
+            model(logits), labels
+        ).item()
+
+    return {
+        "temperature": model.temperature.item(),
+        "nll_before": nll_before,
+        "nll_after": nll_after,
+    }
