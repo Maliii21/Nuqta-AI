@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import yaml
 
 from src.alignment import load_aligned_data
@@ -12,7 +13,6 @@ from src.alignment import load_aligned_data
 from src.calibration import (
     TemperatureScaling,
     AdaptiveTemperatureScaling,
-    uncalibrated_softmax,
     fit_temperature,
     fit_adaptive_temperature,
     save_calibration_model,
@@ -265,22 +265,42 @@ def load_all_models(
     }
 
 
+
 @torch.no_grad()
 def predict_all_methods(
     models: dict,
     data: dict,
-) -> dict:
-    """Generate probabilities without fitting models."""
+    *,
+    return_logits: bool = False,
+) -> dict | tuple[dict, dict]:
+    """Generate probabilities and optionally return scaled logits.
 
-    logits = data["logits"]
+    The default return value preserves the existing API.
+    No calibration models are fitted during inference.
+    """
 
-    predictions = {
-        "uncalibrated": (
-            uncalibrated_softmax(logits).cpu()
-        )
+    logits = data["logits"].detach()
+
+    if logits.ndim != 2 or logits.shape[0] == 0:
+        raise ValueError("Invalid inference logits shape")
+
+    if logits.shape[1] < 2:
+        raise ValueError("Expected at least two classes")
+
+    if not torch.isfinite(logits).all():
+        raise ValueError("Inference logits must be finite")
+
+    original_classes = logits.argmax(dim=1).cpu()
+
+    scaled_logits = {
+        "uncalibrated": logits.cpu().clone()
     }
 
-    original_classes = logits.argmax(dim=1)
+    predictions = {
+        "uncalibrated": F.softmax(
+            logits, dim=-1
+        ).cpu()
+    }
 
     for method in METHODS[1:]:
 
@@ -305,19 +325,43 @@ def predict_all_methods(
             features = features.to(device)
 
         if method == "temperature_scaling":
-            probabilities = model.predict_proba(
-                model_logits
-            )
+            method_logits = model(model_logits)
         else:
-            probabilities = model.predict_proba(
+            method_logits = model(
                 model_logits,
                 features,
             )
 
-        predictions[method] = probabilities.cpu()
+        scaled_logits[method] = method_logits.cpu()
 
-    # Validate predictions from every method
-    for method, probabilities in predictions.items():
+        predictions[method] = F.softmax(
+            method_logits,
+            dim=-1,
+        ).cpu()
+
+    # Validate outputs from every method.
+    for method in METHODS:
+
+        method_logits = scaled_logits[method]
+        probabilities = predictions[method]
+
+        if method_logits.shape != logits.shape:
+            raise ValueError(
+                f"Invalid scaled logits shape: {method}"
+            )
+
+        if not torch.isfinite(method_logits).all():
+            raise ValueError(
+                f"Non-finite scaled logits: {method}"
+            )
+
+        if not torch.equal(
+            method_logits.argmax(dim=1),
+            original_classes,
+        ):
+            raise ValueError(
+                f"Scaled logits changed predicted classes: {method}"
+            )
 
         if probabilities.shape != logits.shape:
             raise ValueError(
@@ -342,6 +386,7 @@ def predict_all_methods(
             probabilities.sum(dim=1),
             expected_sums,
             atol=1e-6,
+            rtol=0.0,
         ):
             raise ValueError(
                 f"Invalid probability sums: {method}"
@@ -349,13 +394,17 @@ def predict_all_methods(
 
         if not torch.equal(
             probabilities.argmax(dim=1),
-            original_classes.cpu(),
+            original_classes,
         ):
             raise ValueError(
                 f"Predicted classes changed: {method}"
             )
 
+    if return_logits:
+        return predictions, scaled_logits
+
     return predictions
+
 
 
 def run_calibration_pipeline(
@@ -408,18 +457,20 @@ def run_calibration_pipeline(
         seed,
     )
 
-    predictions = predict_all_methods(
+    predictions, scaled_logits = predict_all_methods(
         models,
         test_data,
+        return_logits=True,
     )
 
     return {
-        "seed": seed,
-        "split": "test",
-        "sample_ids": test_data["sample_ids"],
-        "labels": test_data["labels"],
-        "corruption": test_data["corruption"],
-        "severity": test_data["severity"],
-        "predictions": predictions,
-        "training_logs": training_logs,
+    "seed": seed,
+    "split": "test",
+    "sample_ids": test_data["sample_ids"],
+    "labels": test_data["labels"],
+    "corruption": test_data["corruption"],
+    "severity": test_data["severity"],
+    "predictions": predictions,
+    "scaled_logits": scaled_logits,
+    "training_logs": training_logs,
     }

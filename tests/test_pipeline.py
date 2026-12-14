@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 
 from src.pipeline import (
     METHODS,
@@ -362,3 +363,243 @@ def test_inference_does_not_use_labels(
             first[method],
             second[method],
         )
+
+
+def test_scaled_logits_output(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    assert set(predictions) == set(METHODS)
+    assert set(scaled_logits) == set(METHODS)
+
+    for method in METHODS:
+        assert scaled_logits[method].shape == (32, 28)
+        assert predictions[method].shape == (32, 28)
+
+    # Verify that each method returns its actual model output.
+    with torch.no_grad():
+
+        for method in METHODS[1:]:
+
+            model = models[method]
+
+            features = get_method_features(
+                method,
+                test_data,
+            )
+
+            if method == "temperature_scaling":
+                expected = model(test_data["logits"])
+            else:
+                expected = model(
+                    test_data["logits"],
+                    features,
+                )
+
+            torch.testing.assert_close(
+                scaled_logits[method],
+                expected.cpu(),
+            )
+
+
+def test_uncalibrated_logits_unchanged(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    original_logits = test_data["logits"].clone()
+
+    _, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    assert torch.equal(
+        scaled_logits["uncalibrated"],
+        original_logits,
+    )
+
+    assert torch.equal(
+        test_data["logits"],
+        original_logits,
+    )
+
+
+def test_scaled_logits_probability_consistency(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    for method in METHODS:
+
+        expected = F.softmax(
+            scaled_logits[method],
+            dim=-1,
+        )
+
+        torch.testing.assert_close(
+            predictions[method],
+            expected,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+
+def test_scaled_logits_preserve_classes(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    original_classes = (
+        test_data["logits"].argmax(dim=1)
+    )
+
+    for method in METHODS:
+
+        assert torch.equal(
+            scaled_logits[method].argmax(dim=1),
+            original_classes,
+        )
+
+        assert torch.equal(
+            predictions[method].argmax(dim=1),
+            original_classes,
+        )
+
+
+def test_scaled_logits_cpu_and_finite(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    for method in METHODS:
+
+        for tensor in (
+            predictions[method],
+            scaled_logits[method],
+        ):
+
+            assert tensor.device.type == "cpu"
+            assert tensor.dtype == torch.float32
+            assert torch.isfinite(tensor).all()
+            assert not tensor.requires_grad
+
+
+def test_prediction_api_backward_compatibility(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    original_output = predict_all_methods(
+        models,
+        test_data,
+    )
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        test_data,
+        return_logits=True,
+    )
+
+    assert isinstance(original_output, dict)
+    assert set(original_output) == set(METHODS)
+    assert set(scaled_logits) == set(METHODS)
+
+    for method in METHODS:
+
+        assert torch.equal(
+            original_output[method],
+            predictions[method],
+        )
+
+
+def test_stable_nll_extreme_logits(
+    trained_models, test_data
+):
+    models, _ = trained_models
+
+    extreme_data = test_data.copy()
+
+    logits = torch.zeros(
+        (32, 28),
+        dtype=torch.float32,
+    )
+
+    logits[:, 0] = 1000.0
+    logits[:, 1] = -1000.0
+
+    labels = torch.ones(
+        32,
+        dtype=torch.long,
+    )
+
+    extreme_data["logits"] = logits
+    extreme_data["labels"] = labels
+
+    predictions, scaled_logits = predict_all_methods(
+        models,
+        extreme_data,
+        return_logits=True,
+    )
+
+    for method in METHODS:
+
+        nll = F.cross_entropy(
+            scaled_logits[method],
+            labels,
+        )
+
+        assert torch.isfinite(nll)
+        assert nll.item() >= 0.0
+
+    stable_nll = F.cross_entropy(
+        scaled_logits["uncalibrated"],
+        labels,
+    )
+
+    true_class_probabilities = (
+        predictions["uncalibrated"]
+        .gather(1, labels.unsqueeze(1))
+        .squeeze(1)
+    )
+
+    clipped_nll = -torch.log(
+        true_class_probabilities.double().clamp_min(
+            1e-12
+        )
+    ).mean()
+
+    assert stable_nll.item() == pytest.approx(2000.0)
+
+    assert clipped_nll.item() == pytest.approx(
+        27.631021,
+        abs=1e-5,
+    )
+
+    assert stable_nll.item() > clipped_nll.item()

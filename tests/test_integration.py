@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 import yaml
 
 from src.alignment import load_aligned_data
@@ -547,3 +548,115 @@ def test_pipeline_rejects_overlapping_samples(
         )
 
     assert not checkpoint_dir.exists()
+
+
+def test_end_to_end_scaled_logits(
+    synthetic_project,
+):
+    result = synthetic_project["result"]
+
+    predictions = result["predictions"]
+    scaled_logits = result["scaled_logits"]
+    labels = result["labels"]
+
+    original_logits = torch.from_numpy(
+        synthetic_project["test"]["logits"]
+    )
+
+    original_classes = original_logits.argmax(dim=1)
+
+    assert set(scaled_logits) == set(METHODS)
+
+    assert torch.equal(
+        scaled_logits["uncalibrated"],
+        original_logits,
+    )
+
+    for method in METHODS:
+
+        logits = scaled_logits[method]
+
+        assert logits.shape == (160, 28)
+        assert logits.dtype == torch.float32
+        assert logits.device.type == "cpu"
+        assert torch.isfinite(logits).all()
+        assert not logits.requires_grad
+
+        torch.testing.assert_close(
+            F.softmax(logits, dim=-1),
+            predictions[method],
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+        assert torch.equal(
+            logits.argmax(dim=1),
+            original_classes,
+        )
+
+        nll = F.cross_entropy(
+            logits,
+            labels,
+        )
+
+        assert torch.isfinite(nll)
+        assert nll.item() >= 0.0
+
+
+def test_checkpoint_scaled_logits_consistency(
+    synthetic_project,
+):
+    models = load_all_models(
+        synthetic_project["checkpoint_dir"],
+        seed=42,
+        device="cpu",
+    )
+
+    test_data = load_aligned_data(
+        synthetic_project["data_dir"],
+        seed=42,
+        split="test",
+    )
+
+    restored_predictions, restored_logits = (
+        predict_all_methods(
+            models,
+            test_data,
+            return_logits=True,
+        )
+    )
+
+    result = synthetic_project["result"]
+
+    for method in METHODS:
+
+        torch.testing.assert_close(
+            restored_logits[method],
+            result["scaled_logits"][method],
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+        torch.testing.assert_close(
+            restored_predictions[method],
+            result["predictions"][method],
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+        restored_nll = F.cross_entropy(
+            restored_logits[method],
+            result["labels"],
+        )
+
+        original_nll = F.cross_entropy(
+            result["scaled_logits"][method],
+            result["labels"],
+        )
+
+        torch.testing.assert_close(
+            restored_nll,
+            original_nll,
+            atol=1e-6,
+            rtol=1e-6,
+        )

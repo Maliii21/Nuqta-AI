@@ -1,6 +1,6 @@
 # Nuqta-AI — Shared Technical Contract
 
-**Version:** 1.0  
+**Version:** 1.1
 **Project:** Arabic Structure-Aware Confidence Calibration for Handwritten Character Recognition
 
 ## 1. Objective
@@ -56,6 +56,7 @@ Any calibration hyperparameter selection must use separate development data, nev
 | images | [N, 1, 32, 32] | float32 |
 | labels | [N] | int64 |
 | logits | [N, 28] | float32 |
+| scaled_logits | [N, 28] | float32 |
 | quality_features | [N, 3] | float32 |
 | dot_features | [N, 1] | float32 |
 | combined_features | [N, 4] | float32 |
@@ -66,6 +67,14 @@ Any calibration hyperparameter selection must use separate development data, nev
 All numerical inputs must contain finite values.
 
 The classifier must export raw logits, not Softmax probabilities.
+The calibration pipeline returns method-specific scaled logits
+and their corresponding Softmax probabilities.
+
+For the uncalibrated baseline, scaled_logits contains the
+original raw classifier logits without temperature scaling.
+
+Scaled logits and probabilities must preserve the original
+predicted class and sample ordering.
 
 ## 5. Feature Ordering
 
@@ -227,6 +236,87 @@ The global TemperatureScaling model accepts logits only.
 
 The adaptive models use feature_dim values of 0, 3, and 4.
 
+
+### Calibration Pipeline API
+
+Implemented in `src/pipeline.py`:
+
+- `fit_all_methods(calibration_data, config, seed, device)`
+- `save_all_models(models, checkpoint_dir, seed)`
+- `load_all_models(checkpoint_dir, seed, device)`
+- `predict_all_methods(models, data, return_logits=False)`
+- `run_calibration_pipeline(config_path, seed, device)`
+
+#### Backward-Compatible Prediction Interface
+
+The default prediction interface remains unchanged:
+
+```python
+predictions = predict_all_methods(models, data)
+```
+
+To obtain both probabilities and scaled logits:
+
+```python
+predictions, scaled_logits = predict_all_methods(
+    models,
+    data,
+    return_logits=True,
+)
+```
+
+Both dictionaries contain the following method identifiers:
+
+- uncalibrated
+- temperature_scaling
+- adaptive_logits
+- adaptive_quality
+- nuqta_ai
+
+Each method returns a CPU tensor of shape `[N, 28]`
+with float32 values for the standard project inputs.
+
+Inference must not fit calibration models, update learned
+parameters, or use ground-truth labels.
+
+#### Pipeline Output Contract
+
+The complete calibration pipeline returns:
+
+| Key | Description |
+|---|---|
+| seed | Experiment seed |
+| split | Evaluation split |
+| sample_ids | Original sample identifiers |
+| labels | Ground-truth class labels |
+| corruption | Corruption names |
+| severity | Corruption severity levels |
+| predictions | Method-specific probabilities |
+| scaled_logits | Method-specific scaled logits |
+| training_logs | Calibration training diagnostics |
+
+The predictions and scaled_logits dictionaries use identical
+method identifiers and sample ordering.
+
+For each method:
+
+```python
+probabilities = torch.softmax(
+    scaled_logits[method],
+    dim=-1,
+)
+```
+
+For the uncalibrated method, the returned logits are the
+original raw classifier logits.
+
+For calibrated methods, the returned logits are the original
+classifier logits divided by the corresponding positive
+temperature.
+
+The pipeline validates output shapes, finite values,
+probability normalization, and predicted-class preservation.
+
 ## 11. Training Configuration
 
 Random seeds:
@@ -282,6 +372,39 @@ Required metrics:
 - Negative Log-Likelihood (NLL).
 - Multiclass Brier Score.
 
+
+### Numerically Stable Negative Log-Likelihood
+
+Final experimental NLL must be computed directly from the
+method-specific scaled logits using a numerically stable
+cross-entropy or log-softmax implementation.
+
+Example:
+
+```python
+import torch.nn.functional as F
+
+nll = F.cross_entropy(
+    output["scaled_logits"][method],
+    output["labels"],
+).item()
+```
+
+For condition-specific evaluation, apply the same sample mask
+to the scaled logits, probabilities, and labels.
+
+Use raw classifier logits for the uncalibrated baseline and
+temperature-scaled logits for all calibrated methods.
+
+Accuracy, ECE, and Brier Score use the corresponding
+probabilities.
+
+Probability clipping must not replace logits-based NLL in
+the final comparative experiments.
+
+Use the same NLL definition and numerical implementation
+for all five methods and all experiment seeds.
+
 Use the same test samples for all five methods.
 
 Evaluate clean images and all defined corruption conditions.
@@ -335,6 +458,8 @@ Document metric definitions and aggregation conventions.
       calibration.py
       metrics.py
       evaluate.py
+      alignment.py
+      pipeline.py
 
     tests/
       test_dataset.py
@@ -343,6 +468,9 @@ Document metric definitions and aggregation conventions.
       test_features.py
       test_calibration.py
       test_metrics.py
+      test_alignment.py
+      test_pipeline.py
+      test_integration.py
 
 ## 16. Git Workflow
 
@@ -374,6 +502,11 @@ Do not push directly to main.
 - All five methods run through the evaluation pipeline.
 - No test-data leakage occurs.
 - Results are reproducible across the specified seeds.
+- Scaled logits are finite and preserve the original predicted class.
+- Probabilities match the Softmax of the corresponding scaled logits.
+- All five methods expose scaled logits for stable NLL evaluation.
+- Checkpoint restoration reproduces scaled logits and probabilities.
+- The existing probability-only prediction API remains compatible.
 
 ## 18. Reproducibility
 
