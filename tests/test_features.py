@@ -88,3 +88,25 @@ def test_dot_batch_and_input_unchanged():
     assert np.array_equal(x, before)
     with pytest.raises(ValueError):
         F.compute_dot_stability(x * np.nan)
+
+
+# Synthetic validation examples from issue #6 section 17 (documented in docs/dot_stability.md).
+SYNTHETIC = {
+    "one small component": (canvas((8, 14, 3, 3, 1.0)), 1, 1.0),
+    "three small components": (canvas((8, 6, 3, 3, 1.0), (8, 14, 3, 3, 1.0),
+                                      (8, 22, 3, 3, 1.0)), 3, 1.0),
+    "lost at 0.7": (canvas((8, 14, 3, 3, 0.6)), 1, 2 / 3),
+    "visible only at 0.3": (canvas((8, 14, 3, 3, 0.4)), 0, 0.5),
+    "joined to body at 0.3": (canvas((8, 14, 3, 3, 1.0), (11, 15, 7, 1, 0.4)), 1, 2 / 3),
+    "isolated 1 px specks": (canvas((3, 3, 1, 1, 1.0), (10, 25, 1, 1, 1.0)), 0, 0.5),
+    "body only": (canvas(), 0, 0.5),
+    "blank": (np.zeros((32, 32), np.float32), 0, 0.5),
+}
+
+
+@pytest.mark.parametrize("name", SYNTHETIC)
+def test_synthetic_examples(name):
+    image, count, score = SYNTHETIC[name]
+    result = F.analyze_dot_stability(image)
+    assert result["reference_candidate_count"] == count
+    assert result["dot_stability"] == pytest.approx(score)

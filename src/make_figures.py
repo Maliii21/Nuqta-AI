@@ -10,7 +10,8 @@ import pandas as pd
 
 from src.corruptions import apply_corruption
 from src.dataset import load_ahcd_split
-from src.features import THRESHOLDS, analyze_dot_stability, extract_quality_features
+from src.features import (THRESHOLDS, analyze_dot_stability, extract_quality_features,
+                          find_dot_candidates, match_dot_candidates)
 from src.pipeline import load_config
 
 SEED = 42
@@ -122,10 +123,18 @@ def main():
         show(axes[row, 0], image, f"{title}\nscore {result['dot_stability']:.2f}")
         for column, (threshold, mask) in enumerate(zip(THRESHOLDS, result["masks"]), 1):
             show(axes[row, column], mask, f"t = {threshold}")
-        for candidate in result["candidates"]:
+        low, high = (find_dot_candidates(result["masks"][i]) for i in (0, 2))
+        reference = result["candidates"]
+        boxes = [(2, c, "red") for c in reference]
+        for column, others in ((1, low), (3, high)):
+            matched = set(match_dot_candidates(reference, others).values())
+            boxes += [(column, c, "lime" if j in matched else "orange")
+                      for j, c in enumerate(others)]
+        for column, candidate, colour in boxes:
             x, y, w, h = candidate["bbox"]
-            axes[row, 2].add_patch(plt.Rectangle(
-                (x - 0.5, y - 0.5), w, h, fill=False, edgecolor="red"))
+            axes[row, column].add_patch(plt.Rectangle(
+                (x - 0.5, y - 0.5), w, h, fill=False, edgecolor=colour))
+    fig.suptitle("red: reference candidate, green: matched, orange: unmatched", fontsize=7)
     save(fig, "dot_stability_examples.png")
 
     summary = table.groupby(["corruption", "severity"])[["blur", "noise", "contrast"]].mean()
